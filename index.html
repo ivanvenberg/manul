@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Manul's Digital Dash — Yandex Ads</title>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Bai+Jamjuree:wght@300;400;600;700&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: #010818;
+      display: flex; justify-content: center; align-items: center;
+      font-family: 'Bai Jamjuree', sans-serif;
+    }
+    #wrap {
+      position: relative;
+      width: 480px; height: 800px;
+    }
+    canvas {
+      position: absolute; top: 0; left: 0;
+      width: 100%; height: 100%;
+      touch-action: none;
+    }
+    /* Scale to fit viewport */
+    @media (max-height: 800px) {
+      #wrap { transform: scale(calc(100vh / 800px)); transform-origin: center; }
+    }
+    @media (max-width: 480px) {
+      #wrap { transform: scale(calc(100vw / 480px)); transform-origin: center; }
+    }
+  </style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="480" height="800"></canvas>
+</div>
+
+<script>
+// ============================================================
+//  MANUL'S DIGITAL DASH  —  Yandex Ads Thailand Event
+// ============================================================
+
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const W = 480, H = 800;
+
+// ── CONFIG ──────────────────────────────────────────────────
+const CFG = {
+  lanes:          [0.18, 0.50, 0.82],   // X fractions for 3 lanes
+  vpX:            0.50,                  // vanishing-point X fraction
+  vpY:            0.30,                  // vanishing-point Y fraction
+  manulY:         0.84,                  // character Y fraction
+  manulH:         230,                   // character height px
+  targetScore:    500,
+  code:           'BLUEPAW',
+  eventName:      'Yandex Ads Thailand Event',
+  lives:          3,
+  baseSpeed:      0.009,
+  speedGain:      0.0000055,
+  baseSpawnEvery: 88,                   // frames
+  lerpSpeed:      0.13,
+  iFrames:        80,                   // invincibility frames after hit
+};
+
+// ── STATE ────────────────────────────────────────────────────
+let G = {};
+function resetState() {
+  G = {
+    phase:       'start',   // start | play | over | win
+    score:       0,
+    lives:       CFG.lives,
+    lane:        1, tLane: 1,
+    manulX:      W * CFG.lanes[1],
+    obs:         [],
+    sparks:      [],
+    stars:       buildStars(),
+    gridOff:     0,
+    speed:       CFG.baseSpeed,
+    frame:       0,
+    icd:         0,          // invincibility countdown
+    shake:       0,
+    combo:       0,
+    floats:      [],         // floating text labels
+  };
+}
+
+// ── IMAGES ───────────────────────────────────────────────────
+const IMG = {};
+let loaded = 0;
+const IMGS_SRC = {
+  idle:  'assets/manul-idle.png',
+  left:  'assets/manul-left.png',
+  right: 'assets/manul-right.png',
+  hit:   'assets/manul-hit.png',
+  win:   'assets/manul-win.png',
+  logo:  'assets/logo-white.png',
+};
+Object.entries(IMGS_SRC).forEach(([k,v]) => {
+  IMG[k] = new Image();
+  IMG[k].onload = IMG[k].onerror = () => loaded++;
+  IMG[k].src = v;
+});
+const TOTAL_IMGS = Object.keys(IMGS_SRC).length;
+
+// ── UTILS ────────────────────────────────────────────────────
+const lerp   = (a,b,t) => a + (b-a) * t;
+const clamp  = (v,lo,hi) => Math.max(lo, Math.min(hi, v));
+const rand   = (a,b) => a + Math.random()*(b-a);
+const randI  = (a,b) => Math.floor(rand(a, b+1));
+
+function project(worldX, z) {
+  const vpX = CFG.vpX * W, vpY = CFG.vpY * H;
+  const btY = CFG.manulY * H;
+  return {
+    x: lerp(vpX, worldX, z),
+    y: lerp(vpY, btY,   z),
+  };
+}
+
+function rRect(x,y,w,h,r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,  x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+
+// ── STARS ────────────────────────────────────────────────────
+function buildStars() {
+  return Array.from({length:160}, () => ({
+    x: rand(0,W), y: rand(0, H*0.55),
+    r: rand(0.4,2.2),
+    a: rand(0.15,0.85),
+    ts: rand(0.008,0.04),
+    to: rand(0, Math.PI*2),
+    col: Math.random() > 0.7 ? '#99BBFF' : '#FFFFFF',
+  }));
+}
+
+// ── OBSTACLES ────────────────────────────────────────────────
+const OBS_COLORS = ['#FF0088','#7722FF','#00FFCC','#FF6600','#0088FF','#FF3355'];
+
+function spawnObs() {
+  // never spawn same lane twice in a row
+  let lane;
+  const last = G.obs.length ? G.obs[G.obs.length-1].lane : -1;
+  do { lane = randI(0,2); } while(lane === last && Math.random() > 0.35);
+
+  G.obs.push({
+    lane, z: 0.04,
+    spd:  G.speed * rand(0.85, 1.15),
+    type: randI(0,4),
+    col:  OBS_COLORS[randI(0, OBS_COLORS.length-1)],
+    rot:  0, rotSpd: rand(-0.06, 0.06),
+  });
+}
+
+function updateObs() {
+  for (let i = G.obs.length-1; i >= 0; i--) {
+    const o = G.obs[i];
+    o.z  += o.spd;
+    o.rot += o.rotSpd;
+
+    if (o.z >= 0.92) {
+      if (o.lane === G.tLane && G.icd === 0) {
+        // HIT
+        G.lives--;
+        G.icd   = CFG.iFrames;
+        G.shake = 14;
+        G.combo = 0;
+        addFloat('×OUCH', W*CFG.lanes[o.lane], H*CFG.manulY - 60, '#FF4466');
+        if (G.lives <= 0) { endGame(); return; }
+      } else if (o.lane !== G.tLane) {
+        // DODGED
+        const bonus = 10 * (1 + Math.floor(G.combo/3));
+        G.score += bonus;
+        G.combo++;
+        if (G.combo >= 3) addFloat(`+${bonus} ×${G.combo}`, W*CFG.lanes[G.tLane], H*CFG.manulY-80, '#FFD700');
+        else               addFloat(`+${bonus}`, W*CFG.lanes[o.lane], H*CFG.manulY-70, '#88FFCC');
+        spawnSparks(project(W*CFG.lanes[o.lane], 0.92).x, H*CFG.manulY - 40, o.col);
+        checkWin();
+      }
+      G.obs.splice(i,1);
+    }
+  }
+}
+
+// ── SPARKS ───────────────────────────────────────────────────
+function spawnSparks(x, y, col) {
+  for (let i=0; i<12; i++) {
+    G.sparks.push({ x, y,
+      vx: rand(-4,4), vy: rand(-6,-1),
+      life: 1, decay: rand(0.025, 0.055),
+      r: rand(2,6), col });
+  }
+}
+function updateSparks() {
+  for (let i=G.sparks.length-1; i>=0; i--) {
+    const p=G.sparks[i];
+    p.x+=p.vx; p.y+=p.vy; p.vy+=0.18;
+    p.life-=p.decay;
+    if(p.life<=0) G.sparks.splice(i,1);
+  }
+}
+
+// ── FLOATING TEXT ─────────────────────────────────────────────
+function addFloat(txt,x,y,col) {
+  G.floats.push({ txt,x,y: y, vy:-1.2, life:1, decay:0.018, col });
+}
+function updateFloats() {
+  for(let i=G.floats.length-1;i>=0;i--){
+    const f=G.floats[i];
+    f.y+=f.vy; f.life-=f.decay;
+    if(f.life<=0) G.floats.splice(i,1);
+  }
+}
+
+// ── GAME FLOW ────────────────────────────────────────────────
+function startPlay() {
+  resetState();
+  G.phase = 'play';
+}
+function endGame() {
+  G.phase = G.score >= CFG.targetScore ? 'win' : 'over';
+}
+function checkWin() {
+  if (G.score >= CFG.targetScore && G.phase === 'play') {
+    G.phase = 'win';
+  }
+}
+
+// ── UPDATE ───────────────────────────────────────────────────
+function update() {
+  if (G.phase !== 'play') return;
+  G.frame++;
+
+  // speed ramp
+  G.speed = CFG.baseSpeed + G.frame * CFG.speedGain;
+
+  // manul lerp
+  const tx = W * CFG.lanes[G.tLane];
+  G.manulX = lerp(G.manulX, tx, CFG.lerpSpeed);
+
+  // spawn
+  const interval = Math.max(28, CFG.baseSpawnEvery - Math.floor(G.frame/120));
+  if (G.frame % interval === 0) spawnObs();
+
+  // cooldowns
+  if (G.icd > 0) G.icd--;
+  if (G.shake > 0) G.shake--;
+
+  // sub-systems
+  updateObs();
+  updateSparks();
+  updateFloats();
+
+  // passive score tick
+  if (G.frame % 28 === 0) G.score += 1;
+}
+
+// ── DRAW BACKGROUND ──────────────────────────────────────────
+function drawBG() {
+  const bg = ctx.createRadialGradient(W/2, H*0.25, 10, W/2, H*0.5, H*0.9);
+  bg.addColorStop(0,  '#0D1235');
+  bg.addColorStop(0.5,'#060B1F');
+  bg.addColorStop(1,  '#020610');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0,0,W,H);
+
+  // ambient centre glow
+  const ag = ctx.createRadialGradient(W/2, H*CFG.vpY, 0, W/2, H*CFG.vpY, W*0.6);
+  ag.addColorStop(0,'rgba(70,30,200,0.18)');
+  ag.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle = ag;
+  ctx.fillRect(0,0,W,H);
+}
+
+// ── DRAW STARS ───────────────────────────────────────────────
+function drawStars(ts) {
+  G.stars.forEach(s => {
+    ctx.globalAlpha = s.a * (0.5 + 0.5*Math.sin(ts*s.ts + s.to));
+    ctx.fillStyle = s.col;
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ── DRAW PERSPECTIVE TUNNEL ───────────────────────────────────
+function drawTunnel() {
+  const vpX = CFG.vpX*W, vpY = CFG.vpY*H;
+  const bot = H + 40;
+
+  // advance grid
+  G.gridOff = (G.gridOff + G.speed * 14) % 1;
+
+  // horizontal floor lines
+  const nH = 16;
+  for (let i=0; i<=nH; i++) {
+    const t = ((i/nH) + G.gridOff) % 1;
+    const tt = t*t;
+    const y  = lerp(vpY, bot, tt);
+    const spread = lerp(0, W*0.92, tt) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(vpX - spread, y);
+    ctx.lineTo(vpX + spread, y);
+    ctx.strokeStyle = `rgba(110,50,255,${tt*0.55})`;
+    ctx.lineWidth = 0.4 + tt*2;
+    ctx.stroke();
+  }
+
+  // vertical radial lines
+  const nV = 12;
+  for (let i=0; i<=nV; i++) {
+    const t  = i/nV;
+    const bx = lerp(W*0.02, W*0.98, t);
+    const a  = Math.min(t, 1-t)*2 * 0.32;
+    ctx.beginPath();
+    ctx.moveTo(vpX, vpY);
+    ctx.lineTo(bx, bot);
+    ctx.strokeStyle = `rgba(90,40,220,${a})`;
+    ctx.lineWidth = 0.5;
+    ctx.stroke();
+  }
+
+  // lane highlight beams
+  CFG.lanes.forEach((fx, i) => {
+    const active = i === G.tLane;
+    ctx.beginPath();
+    ctx.moveTo(vpX, vpY);
+    ctx.lineTo(fx*W, H*0.92);
+    ctx.strokeStyle = active ? 'rgba(100,200,255,0.35)' : 'rgba(80,120,220,0.08)';
+    ctx.lineWidth = active ? 3 : 0.8;
+    ctx.stroke();
+  });
+
+  // side pillars – give real depth/walls
+  [[0.03, '#3366FF'], [0.97, '#8833FF']].forEach(([fx, col]) => {
+    for (let p=0; p<6; p++) {
+      const pz = (p+1)/7;
+      const pos = project(fx*W, pz);
+      const ph  = lerp(18, 70, pz);
+      const pw  = lerp(2,  9,  pz);
+      const a   = lerp(0.08, 0.5, pz);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.shadowBlur  = lerp(6,22,pz);
+      ctx.shadowColor = col;
+      ctx.fillStyle   = col;
+      ctx.fillRect(pos.x-pw/2, pos.y-ph, pw, ph);
+      // top orb
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y-ph, pw*0.9, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+  });
+}
+
+// ── DRAW OBSTACLE ────────────────────────────────────────────
+function drawObs(o) {
+  const pos  = project(W*CFG.lanes[o.lane], o.z);
+  const size = lerp(4, 42, o.z);
+  const a    = clamp(o.z*4, 0, 1);
+
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(pos.x, pos.y);
+  ctx.rotate(o.rot);
+
+  ctx.shadowBlur  = lerp(4, 28, o.z);
+  ctx.shadowColor = o.col;
+  ctx.strokeStyle = o.col;
+  ctx.fillStyle   = o.col + '33';
+  ctx.lineWidth   = 1.5 + o.z;
+
+  // floor shadow (perspective ellipse)
+  ctx.globalAlpha = a * 0.25;
+  ctx.fillStyle = o.col + '55';
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  ctx.ellipse(0, size*0.55, size*0.6, size*0.15, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = a;
+  ctx.fillStyle   = o.col + '33';
+  ctx.shadowBlur  = lerp(4, 28, o.z);
+
+  switch(o.type) {
+    case 0: hex(size); break;
+    case 1: diamond(size); break;
+    case 2: cube(size); break;
+    default: tri(size);
+  }
+  ctx.restore();
+}
+
+function hex(r) {
+  ctx.beginPath();
+  for(let i=0;i<6;i++){
+    const a=i/6*Math.PI*2-Math.PI/6;
+    i===0? ctx.moveTo(Math.cos(a)*r, Math.sin(a)*r)
+          : ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+  }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+function diamond(r) {
+  ctx.beginPath();
+  ctx.moveTo(0,-r); ctx.lineTo(r*0.65,0);
+  ctx.lineTo(0,r);  ctx.lineTo(-r*0.65,0);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+function tri(r) {
+  ctx.beginPath();
+  ctx.moveTo(0,-r);
+  ctx.lineTo(r*0.87, r*0.5);
+  ctx.lineTo(-r*0.87,r*0.5);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+function cube(r) {
+  // isometric top + two visible faces
+  const hw=r*0.7, hh=r*0.35, d=r*0.55;
+  ctx.beginPath(); // top face
+  ctx.moveTo(0,-d-hh); ctx.lineTo(hw,-d); ctx.lineTo(0,-d+hh); ctx.lineTo(-hw,-d); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = ctx.fillStyle.replace('33','22');
+  ctx.beginPath(); // left face
+  ctx.moveTo(-hw,-d); ctx.lineTo(0,-d+hh); ctx.lineTo(0,hh); ctx.lineTo(-hw,0); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.beginPath(); // right face
+  ctx.moveTo(hw,-d); ctx.lineTo(0,-d+hh); ctx.lineTo(0,hh); ctx.lineTo(hw,0); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+}
+
+// ── DRAW MANUL ───────────────────────────────────────────────
+function drawManul(ts) {
+  const x  = G.manulX;
+  const y  = H * CFG.manulY;
+  const mH = CFG.manulH;
+  const mW = mH * 0.62;
+  const bob = Math.sin(ts*0.0022) * 5;
+
+  // pick sprite
+  let img = IMG.idle;
+  if (G.phase === 'win')                          img = IMG.win;
+  else if (G.icd > 0 && G.icd%10 < 5)            img = IMG.hit;
+  else if (G.tLane < 1)                           img = IMG.left;
+  else if (G.tLane > 1)                           img = IMG.right;
+
+  ctx.save();
+  if (G.icd > 0 && G.icd%10 >= 5) ctx.globalAlpha = 0.3; // flash
+
+  // floor glow circle
+  const fg = ctx.createRadialGradient(x, y+8, 0, x, y+8, 90);
+  fg.addColorStop(0,'rgba(80,140,255,0.22)');
+  fg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle = fg;
+  ctx.fillRect(x-90, y-80, 180, 100);
+
+  // ellipse shadow under feet
+  ctx.globalAlpha = (G.icd>0&&G.icd%10>=5)?0.1:0.28;
+  ctx.fillStyle   = 'rgba(60,80,220,0.6)';
+  ctx.beginPath();
+  ctx.ellipse(x, y+6, mW*0.38, 11, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.globalAlpha = (G.icd>0&&G.icd%10>=5)?0.3:1;
+
+  // character image
+  ctx.shadowBlur  = 35;
+  ctx.shadowColor = 'rgba(80,150,255,0.7)';
+  if (img && img.complete && img.naturalWidth > 0) {
+    ctx.drawImage(img, x-mW/2, y-mH+bob, mW, mH);
+  } else {
+    ctx.fillStyle = '#4488FF';
+    ctx.beginPath(); ctx.arc(x, y-mH/2+bob, 55, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ── DRAW SPARKS ──────────────────────────────────────────────
+function drawSparks() {
+  G.sparks.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle   = p.col;
+    ctx.shadowBlur  = 10; ctx.shadowColor = p.col;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawFloats() {
+  G.floats.forEach(f => {
+    ctx.save();
+    ctx.globalAlpha = f.life;
+    ctx.font = 'bold 18px Orbitron, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle  = f.col;
+    ctx.shadowBlur = 10; ctx.shadowColor = f.col;
+    ctx.fillText(f.txt, f.x, f.y);
+    ctx.restore();
+  });
+}
+
+// ── DRAW HUD ─────────────────────────────────────────────────
+function drawHUD() {
+  ctx.save();
+
+  // Logo top-center
+  if (IMG.logo && IMG.logo.complete && IMG.logo.naturalWidth > 0) {
+    ctx.globalAlpha = 0.75;
+    const lW=110, lH=lW*(IMG.logo.naturalHeight/IMG.logo.naturalWidth);
+    ctx.drawImage(IMG.logo, W/2-lW/2, 10, lW, lH);
+    ctx.globalAlpha = 1;
+  }
+
+  // Score
+  ctx.font      = '700 30px Orbitron, monospace';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.shadowBlur= 12; ctx.shadowColor='#4488FF';
+  ctx.fillText(String(G.score).padStart(5,'0'), W-18, 52);
+  ctx.font = '11px Bai Jamjuree'; ctx.fillStyle='rgba(180,210,255,0.65)';
+  ctx.shadowBlur=0; ctx.fillText('SCORE', W-18, 66);
+
+  // Lives as glowing paw dots
+  for (let i=0; i<CFG.lives; i++) {
+    const lx = 24 + i*36, alive = i < G.lives;
+    ctx.shadowBlur  = alive ? 14 : 0;
+    ctx.shadowColor = '#FF4488';
+    ctx.fillStyle   = alive ? '#FF4488' : 'rgba(255,68,136,0.18)';
+    ctx.beginPath(); ctx.arc(lx, 38, 13, 0, Math.PI*2); ctx.fill();
+    if (alive) {
+      ctx.fillStyle='rgba(255,255,255,0.45)';
+      ctx.shadowBlur=0;
+      [[lx-5,32],[lx+5,32],[lx,33]].forEach(([px,py])=>{
+        ctx.beginPath(); ctx.arc(px,py,3,0,Math.PI*2); ctx.fill();
+      });
+    }
+  }
+
+  // Progress bar
+  const prog  = clamp(G.score/CFG.targetScore, 0, 1);
+  const barY  = H - 18;
+  const barW  = W - 40;
+  ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,255,255,0.08)';
+  rRect(20, barY-5, barW, 8, 4); ctx.fill();
+  if (prog > 0) {
+    const pg = ctx.createLinearGradient(20,0, 20+barW*prog,0);
+    pg.addColorStop(0,'#4488FF'); pg.addColorStop(1,'#CC44FF');
+    ctx.fillStyle = pg;
+    ctx.shadowBlur= 8; ctx.shadowColor='#8844FF';
+    rRect(20, barY-5, barW*prog, 8, 4); ctx.fill();
+  }
+  ctx.shadowBlur=0;
+  ctx.font='10px Bai Jamjuree'; ctx.textAlign='center';
+  ctx.fillStyle='rgba(180,200,255,0.55)';
+  ctx.fillText(`${Math.floor(prog*100)}%  to unlock secret code`, W/2, barY-10);
+
+  // Combo
+  if (G.combo >= 3) {
+    const ca = clamp((G.combo-2)/6, 0, 1);
+    ctx.font=`bold ${15+G.combo}px Orbitron`; ctx.textAlign='center';
+    ctx.fillStyle=`rgba(255,200,0,${ca})`;
+    ctx.shadowBlur=20; ctx.shadowColor='rgba(255,200,0,0.8)';
+    ctx.fillText(`COMBO ×${G.combo}!`, W/2, 110);
+  }
+
+  ctx.restore();
+}
+
+// ── DRAW LEFT/RIGHT HINTS ────────────────────────────────────
+function drawArrows() {
+  ctx.save();
+  ctx.globalAlpha=0.18;
+  ctx.font='bold 52px Bai Jamjuree'; ctx.fillStyle='#88AAFF';
+  ctx.textAlign='center';
+  ctx.fillText('◀', 52, H*0.62);
+  ctx.fillText('▶', W-52, H*0.62);
+  ctx.restore();
+}
+
+// ── START SCREEN ─────────────────────────────────────────────
+function drawStart(ts) {
+  drawBG(); drawStars(ts); drawTunnel();
+
+  // Manul idle bob
+  const bob = Math.sin(ts*0.002)*6;
+  const mH=260, mW=mH*0.64, mx=W/2, my=H*0.64;
+  if (IMG.idle && IMG.idle.complete) {
+    ctx.save();
+    ctx.shadowBlur=45; ctx.shadowColor='rgba(70,140,255,0.9)';
+    ctx.drawImage(IMG.idle, mx-mW/2, my-mH+bob, mW, mH);
+    ctx.restore();
+  }
+
+  // Title backdrop
+  const bd = ctx.createLinearGradient(0,H*0.09,0,H*0.3);
+  bd.addColorStop(0,'rgba(5,10,30,0)');
+  bd.addColorStop(0.25,'rgba(5,10,30,0.85)');
+  bd.addColorStop(0.75,'rgba(5,10,30,0.85)');
+  bd.addColorStop(1,'rgba(5,10,30,0)');
+  ctx.fillStyle=bd; ctx.fillRect(0,H*0.09,W,H*0.21);
+
+  // Logo
+  if (IMG.logo && IMG.logo.complete) {
+    ctx.globalAlpha=0.9;
+    ctx.drawImage(IMG.logo, W/2-65, H*0.10, 130, 36);
+    ctx.globalAlpha=1;
+  }
+
+  // Title text
+  const tg=ctx.createLinearGradient(W/2-140,0,W/2+140,0);
+  tg.addColorStop(0,'#88CCFF'); tg.addColorStop(0.5,'#FFFFFF'); tg.addColorStop(1,'#CC88FF');
+  ctx.save();
+  ctx.textAlign='center'; ctx.shadowBlur=22; ctx.shadowColor='#3366FF';
+  ctx.font='900 36px Orbitron, monospace'; ctx.fillStyle=tg;
+  ctx.fillText("MANUL'S", W/2, H*0.20);
+  ctx.fillText('DIGITAL DASH', W/2, H*0.265);
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign='center'; ctx.shadowBlur=0;
+  ctx.font='15px Bai Jamjuree'; ctx.fillStyle='rgba(170,205,255,0.9)';
+  ctx.fillText('Dodge the noise — reach 500 to unlock the secret!', W/2, H*0.315);
+  ctx.font='14px Bai Jamjuree'; ctx.fillStyle='rgba(160,195,255,0.7)';
+  ctx.fillText('หลบหลีกให้ถึง 500 คะแนนเพื่อรับรหัสลับ!', W/2, H*0.352);
+  ctx.restore();
+
+  // Pulsing CTA button
+  const bp = 0.84 + 0.16*Math.sin(ts*0.003);
+  const bW=230, bH=58, bX=W/2-bW/2, bY=H*0.795;
+  ctx.save();
+  ctx.globalAlpha=bp;
+  const bg2=ctx.createLinearGradient(bX,bY,bX+bW,bY+bH);
+  bg2.addColorStop(0,'#2255EE'); bg2.addColorStop(1,'#8822EE');
+  ctx.fillStyle=bg2; ctx.shadowBlur=22; ctx.shadowColor='#4466FF';
+  rRect(bX,bY,bW,bH,29); ctx.fill();
+  ctx.globalAlpha=1; ctx.shadowBlur=0;
+  ctx.font='bold 21px Orbitron'; ctx.textAlign='center'; ctx.fillStyle='#FFFFFF';
+  ctx.fillText('TAP TO PLAY', W/2, bY+37);
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign='center'; ctx.font='11px Bai Jamjuree'; ctx.fillStyle='rgba(140,170,255,0.55)';
+  ctx.fillText('← → Arrow keys  •  Tap left / right to dodge', W/2, H*0.93);
+  ctx.restore();
+}
+
+// ── GAME OVER / WIN SCREEN ────────────────────────────────────
+function drawEndScreen(ts) {
+  // dim overlay
+  ctx.fillStyle='rgba(2,6,24,0.88)'; ctx.fillRect(0,0,W,H);
+
+  const won = G.phase === 'win';
+  ctx.save(); ctx.textAlign='center';
+
+  if (won) {
+    // === WIN ===
+    const pulse = 0.7 + 0.3*Math.sin(ts*0.004);
+
+    // Manul win image on left
+    if (IMG.win && IMG.win.complete) {
+      const wH=180, wW=wH*0.65;
+      ctx.save();
+      ctx.globalAlpha=0.92; ctx.shadowBlur=35; ctx.shadowColor='#4488FF';
+      ctx.drawImage(IMG.win, W/2-wW/2, H*0.08, wW, wH);
+      ctx.restore();
+    }
+
+    ctx.font='bold 38px Orbitron'; ctx.shadowBlur=25*pulse; ctx.shadowColor='#FFD700';
+    ctx.fillStyle='#FFD700'; ctx.fillText('YOU WIN! 🎉', W/2, H*0.36);
+
+    ctx.font='bold 19px Bai Jamjuree'; ctx.fillStyle='rgba(255,255,255,0.85)'; ctx.shadowBlur=0;
+    ctx.fillText(`Score: ${G.score}`, W/2, H*0.425);
+
+    // Code box
+    const bx=W*0.08, by=H*0.462, bw=W*0.84, bh=122;
+    ctx.shadowBlur=20*pulse; ctx.shadowColor='#4488FF';
+    ctx.fillStyle='rgba(12,25,90,0.85)'; rRect(bx,by,bw,bh,18); ctx.fill();
+    ctx.strokeStyle=`rgba(90,160,255,${0.45+0.45*pulse})`; ctx.lineWidth=2;
+    rRect(bx,by,bw,bh,18); ctx.stroke();
+    ctx.shadowBlur=0;
+    ctx.font='12px Bai Jamjuree'; ctx.fillStyle='rgba(160,200,255,0.8)';
+    ctx.fillText('YOUR SECRET CODE  /  รหัสลับของคุณ', W/2, by+24);
+
+    ctx.font='700 58px Orbitron'; ctx.shadowBlur=30*pulse; ctx.shadowColor='#00FFCC';
+    const cg=ctx.createLinearGradient(W/2-110,0,W/2+110,0);
+    cg.addColorStop(0,'#00FFCC'); cg.addColorStop(1,'#4488FF');
+    ctx.fillStyle=cg; ctx.fillText(CFG.code, W/2, by+90);
+
+    // instruction
+    ctx.shadowBlur=0;
+    ctx.font='bold 16px Bai Jamjuree'; ctx.fillStyle='#FFFFFF';
+    ctx.fillText(`Say "${CFG.code}" at the`, W/2, H*0.695);
+    ctx.fillText(CFG.eventName, W/2, H*0.735);
+    ctx.fillText('to claim your gift! 🎁', W/2, H*0.775);
+    ctx.font='14px Bai Jamjuree'; ctx.fillStyle='rgba(170,205,255,0.75)';
+    ctx.fillText(`พูด "${CFG.code}" ที่งาน ${CFG.eventName}`, W/2, H*0.814);
+    ctx.fillText('เพื่อรับของขวัญพิเศษ! 🎁', W/2, H*0.847);
+
+  } else {
+    // === GAME OVER ===
+    ctx.font='bold 46px Orbitron'; ctx.shadowBlur=22; ctx.shadowColor='#FF0066';
+    ctx.fillStyle='#FF0066'; ctx.fillText('GAME OVER', W/2, H*0.22);
+
+    ctx.font='bold 52px Orbitron'; ctx.shadowBlur=0;
+    ctx.fillStyle='#FFFFFF'; ctx.fillText(G.score, W/2, H*0.33);
+    ctx.font='13px Bai Jamjuree'; ctx.fillStyle='rgba(180,210,255,0.65)';
+    ctx.fillText('YOUR SCORE', W/2, H*0.38);
+
+    const need = CFG.targetScore - G.score;
+    ctx.font='18px Bai Jamjuree'; ctx.fillStyle='rgba(200,220,255,0.9)';
+    ctx.fillText(`${need} more points to unlock`, W/2, H*0.49);
+    ctx.fillText('the secret code!', W/2, H*0.535);
+    ctx.font='15px Bai Jamjuree'; ctx.fillStyle='rgba(160,190,255,0.7)';
+    ctx.fillText(`ต้องการอีก ${need} คะแนนเพื่อรับรหัสลับ!`, W/2, H*0.592);
+  }
+
+  // Play again button
+  const bp2 = 0.84 + 0.16*Math.sin(ts*0.003);
+  const bW2=230, bH2=58, bX2=W/2-bW2/2, bY2=H*(won?0.874:0.68);
+  ctx.save();
+  ctx.globalAlpha=bp2;
+  const bb=ctx.createLinearGradient(bX2,bY2,bX2+bW2,bY2+bH2);
+  bb.addColorStop(0,'#2255EE'); bb.addColorStop(1,'#8822EE');
+  ctx.fillStyle=bb; ctx.shadowBlur=22; ctx.shadowColor='#4466FF';
+  rRect(bX2,bY2,bW2,bH2,29); ctx.fill();
+  ctx.globalAlpha=1; ctx.shadowBlur=0;
+  ctx.font='bold 19px Orbitron'; ctx.textAlign='center'; ctx.fillStyle='#FFFFFF';
+  ctx.fillText('PLAY AGAIN', W/2, bY2+37);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// ── MAIN LOOP ─────────────────────────────────────────────────
+function loop(ts) {
+  update();
+  ctx.clearRect(0,0,W,H);
+
+  // Screen shake
+  if (G.shake > 0) {
+    ctx.save();
+    ctx.translate((Math.random()-0.5)*G.shake, (Math.random()-0.5)*G.shake*0.6);
+  }
+
+  if (G.phase === 'start') {
+    drawStart(ts);
+  } else if (G.phase === 'play') {
+    drawBG();
+    drawStars(ts);
+    drawTunnel();
+    drawSparks();
+    drawFloats();
+    // sort obs by z (back to front)
+    [...G.obs].sort((a,b)=>a.z-b.z).forEach(drawObs);
+    drawManul(ts);
+    drawArrows();
+    drawHUD();
+  } else {
+    drawBG(); drawStars(ts); drawTunnel();
+    drawEndScreen(ts);
+  }
+
+  if (G.shake > 0) ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+// ── INPUT ─────────────────────────────────────────────────────
+function handleInput(clientX, isAnyKey=false) {
+  const rect   = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const cx     = isAnyKey ? W/2 : (clientX - rect.left) * scaleX;
+
+  if (G.phase === 'start')               { startPlay(); return; }
+  if (G.phase === 'over'||G.phase==='win') { startPlay(); return; }
+  if (G.phase !== 'play')               return;
+
+  if (!isAnyKey) {
+    if (cx < W/3)        { if(G.tLane>0) G.tLane--; }
+    else if (cx > W*2/3) { if(G.tLane<2) G.tLane++; }
+  }
+}
+
+canvas.addEventListener('click',     e => handleInput(e.clientX));
+canvas.addEventListener('touchstart',e => { e.preventDefault(); handleInput(e.touches[0].clientX); }, {passive:false});
+document.addEventListener('keydown', e => {
+  if (G.phase==='start'||G.phase==='over'||G.phase==='win') { startPlay(); return; }
+  if (e.key==='ArrowLeft' ||e.key==='a'||e.key==='A') { if(G.tLane>0) G.tLane--; }
+  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') { if(G.tLane<2) G.tLane++; }
+});
+
+// ── INIT ──────────────────────────────────────────────────────
+resetState();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
